@@ -1,0 +1,9 @@
+* text=auto
+
+# Shell scripts must keep LF endings so `./mvnw` works on Linux/macOS and CI.
+mvnw text eol=lf
+*.sh text eol=lf
+
+# Windows command scripts keep CRLF endings.
+*.cmd text eol=crlf
+*.bat text eol=crlf
