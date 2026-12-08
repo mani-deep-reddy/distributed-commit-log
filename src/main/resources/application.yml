@@ -15,7 +15,8 @@ management:
       show-details: never
 
 # Canonical configuration style: one prefix per subsystem and kebab-case keys throughout.
-# Spring Boot relaxed binding maps these to StorageProperties/ReplicationProperties.
+# Spring Boot relaxed binding maps these to StorageProperties, ReplicationProperties, and
+# CoordinationProperties.
 commitlog:
   storage:
     data-dir: data
@@ -29,3 +30,8 @@ commitlog:
     min-insync-replicas: 1
     producer-dedup-window-batches: 100
     producer-dedup-max-producers: 1000
+  coordination:
+    offsets-topic-partitions: 50
+    offsets-topic-replication-factor: 3
+    group-default-session-timeout-ms: 10000
+    group-heartbeat-sweep-ms: 1000

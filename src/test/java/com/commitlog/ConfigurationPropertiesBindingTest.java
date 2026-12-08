@@ -3,6 +3,7 @@ package com.commitlog;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.commitlog.coordination.CoordinationProperties;
 import com.commitlog.replication.ReplicationProperties;
 import com.commitlog.storage.StorageProperties;
 import java.nio.file.Path;
@@ -56,6 +57,24 @@ class ConfigurationPropertiesBindingTest {
     }
 
     @Test
+    void coordinationPropertiesUseKebabCaseKeysUnderOnePrefix() {
+        runner.withPropertyValues(
+                        "commitlog.coordination.offsets-topic-partitions=7",
+                        "commitlog.coordination.offsets-topic-replication-factor=2",
+                        "commitlog.coordination.group-default-session-timeout-ms=1500",
+                        "commitlog.coordination.group-heartbeat-sweep-ms=250")
+                .run(context -> {
+                    CoordinationProperties properties =
+                            context.getBean(CoordinationProperties.class);
+                    assertThat(properties.getOffsetsTopicPartitions()).isEqualTo(7);
+                    assertThat(properties.getOffsetsTopicReplicationFactor()).isEqualTo(2);
+                    assertThat(properties.getGroupDefaultSessionTimeoutMs()).isEqualTo(1500);
+                    assertThat(properties.getGroupHeartbeatSweepMs()).isEqualTo(250);
+                    properties.validate();
+                });
+    }
+
+    @Test
     void validationRejectsUnusableLimits() {
         StorageProperties storage = new StorageProperties();
         storage.setSegmentMaxBytes(0);
@@ -64,10 +83,18 @@ class ConfigurationPropertiesBindingTest {
         ReplicationProperties replication = new ReplicationProperties();
         replication.setMinInsyncReplicas(0);
         assertThatThrownBy(replication::validate).isInstanceOf(IllegalArgumentException.class);
+
+        CoordinationProperties coordination = new CoordinationProperties();
+        coordination.setOffsetsTopicPartitions(0);
+        assertThatThrownBy(coordination::validate).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Configuration
-    @EnableConfigurationProperties({StorageProperties.class, ReplicationProperties.class})
+    @EnableConfigurationProperties({
+            StorageProperties.class,
+            ReplicationProperties.class,
+            CoordinationProperties.class
+    })
     static class PropertiesConfiguration {
     }
 }
