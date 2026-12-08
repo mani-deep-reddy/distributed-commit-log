@@ -1,5 +1,8 @@
-package com.commitlog.storage;
+package com.commitlog.storage.log;
 
+import com.commitlog.storage.CorruptLogException;
+import com.commitlog.storage.LogRecord;
+import com.commitlog.storage.RecordInput;
 import com.commitlog.wire.ProtocolException;
 import com.commitlog.wire.WireReader;
 import com.commitlog.wire.WireWriter;

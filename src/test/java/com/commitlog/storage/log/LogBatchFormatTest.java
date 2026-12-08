@@ -1,8 +1,11 @@
-package com.commitlog.storage;
+package com.commitlog.storage.log;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.commitlog.storage.CorruptLogException;
+import com.commitlog.storage.LogRecord;
+import com.commitlog.storage.RecordInput;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;

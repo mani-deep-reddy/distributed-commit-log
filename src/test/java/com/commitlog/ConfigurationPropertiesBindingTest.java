@@ -1,4 +1,4 @@
-package com.commitlog.config;
+package com.commitlog;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;

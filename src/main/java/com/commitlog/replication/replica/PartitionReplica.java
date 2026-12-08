@@ -1,11 +1,16 @@
-package com.commitlog.replication;
+package com.commitlog.replication.replica;
 
+import com.commitlog.replication.ProduceOutcome;
+import com.commitlog.replication.ReplicaRole;
+import com.commitlog.replication.ReplicaStateSnapshot;
+import com.commitlog.replication.ReplicationException;
+import com.commitlog.replication.ReplicationProperties;
 import com.commitlog.storage.AppendResult;
 import com.commitlog.storage.LogRecord;
 import com.commitlog.storage.OffsetOutOfRangeException;
-import com.commitlog.storage.PartitionLog;
 import com.commitlog.storage.RecordInput;
 import com.commitlog.storage.TopicPartition;
+import com.commitlog.storage.log.PartitionLog;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashSet;

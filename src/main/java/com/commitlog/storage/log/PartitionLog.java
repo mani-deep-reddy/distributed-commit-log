@@ -1,5 +1,13 @@
-package com.commitlog.storage;
+package com.commitlog.storage.log;
 
+import com.commitlog.storage.AppendResult;
+import com.commitlog.storage.CorruptLogException;
+import com.commitlog.storage.LogRecord;
+import com.commitlog.storage.OffsetOutOfRangeException;
+import com.commitlog.storage.RecordInput;
+import com.commitlog.storage.StorageException;
+import com.commitlog.storage.StorageProperties;
+import com.commitlog.storage.TopicPartition;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;

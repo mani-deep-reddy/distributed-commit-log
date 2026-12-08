@@ -1,5 +1,6 @@
 package com.commitlog.storage;
 
+import com.commitlog.storage.log.PartitionLog;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;

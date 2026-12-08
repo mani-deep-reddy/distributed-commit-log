@@ -1,8 +1,9 @@
 package com.commitlog.replication;
 
+import com.commitlog.replication.replica.PartitionReplica;
 import com.commitlog.storage.LogManager;
-import com.commitlog.storage.PartitionLog;
 import com.commitlog.storage.TopicPartition;
+import com.commitlog.storage.log.PartitionLog;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;

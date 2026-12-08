@@ -1,7 +1,13 @@
-package com.commitlog.wire;
+package com.commitlog.server;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.commitlog.wire.ApiKey;
+import com.commitlog.wire.ErrorCode;
+import com.commitlog.wire.Frame;
+import com.commitlog.wire.FrameCodec;
+import com.commitlog.wire.ProtocolCodec;
+import com.commitlog.wire.WireRequest;
 import com.commitlog.wire.message.Group;
 import com.commitlog.wire.message.Metadata;
 import com.commitlog.wire.message.Produce;

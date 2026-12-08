@@ -1,5 +1,6 @@
-package com.commitlog.replication;
+package com.commitlog.replication.replica;
 
+import com.commitlog.replication.ReplicationException;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;

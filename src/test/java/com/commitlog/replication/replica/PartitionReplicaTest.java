@@ -1,9 +1,15 @@
-package com.commitlog.replication;
+package com.commitlog.replication.replica;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.commitlog.replication.ProduceOutcome;
+import com.commitlog.replication.ReplicaRole;
+import com.commitlog.replication.ReplicaStateSnapshot;
+import com.commitlog.replication.ReplicationException;
+import com.commitlog.replication.ReplicationManager;
+import com.commitlog.replication.ReplicationProperties;
 import com.commitlog.storage.LogManager;
 import com.commitlog.storage.LogRecord;
 import com.commitlog.storage.RecordInput;

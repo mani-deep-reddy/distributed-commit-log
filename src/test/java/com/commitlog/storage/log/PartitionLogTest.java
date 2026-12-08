@@ -1,8 +1,16 @@
-package com.commitlog.storage;
+package com.commitlog.storage.log;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.commitlog.storage.AppendResult;
+import com.commitlog.storage.LogManager;
+import com.commitlog.storage.LogRecord;
+import com.commitlog.storage.OffsetOutOfRangeException;
+import com.commitlog.storage.RecordInput;
+import com.commitlog.storage.StorageException;
+import com.commitlog.storage.StorageProperties;
+import com.commitlog.storage.TopicPartition;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;

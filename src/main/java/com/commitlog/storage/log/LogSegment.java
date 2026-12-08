@@ -1,5 +1,8 @@
-package com.commitlog.storage;
+package com.commitlog.storage.log;
 
+import com.commitlog.storage.CorruptLogException;
+import com.commitlog.storage.LogRecord;
+import com.commitlog.storage.StorageException;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
