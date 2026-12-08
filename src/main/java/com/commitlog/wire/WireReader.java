@@ -19,8 +19,17 @@ public final class WireReader {
     private int position;
 
     public WireReader(byte[] buffer) {
+        this(buffer, 0, buffer.length);
+    }
+
+    /** Read a slice of an existing buffer without copying it, for example a batch record section. */
+    public WireReader(byte[] buffer, int offset, int length) {
+        if (offset < 0 || length < 0 || offset > buffer.length - length) {
+            throw new IllegalArgumentException("Invalid buffer slice");
+        }
         this.buffer = buffer;
-        this.limit = buffer.length;
+        this.position = offset;
+        this.limit = offset + length;
     }
 
     public int remaining() {

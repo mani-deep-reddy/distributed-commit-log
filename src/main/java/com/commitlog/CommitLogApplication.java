@@ -2,6 +2,7 @@ package com.commitlog;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
 
 /**
  * Entry point for a distributed commit-log broker.
@@ -11,6 +12,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
  * documented slice order.</p>
  */
 @SpringBootApplication
+@ConfigurationPropertiesScan
 public class CommitLogApplication {
 
     public static void main(String[] args) {

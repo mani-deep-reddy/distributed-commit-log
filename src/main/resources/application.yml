@@ -13,3 +13,19 @@ management:
   endpoint:
     health:
       show-details: never
+
+# Canonical configuration style: one prefix per subsystem and kebab-case keys throughout.
+# Spring Boot relaxed binding maps these to StorageProperties/ReplicationProperties.
+commitlog:
+  storage:
+    data-dir: data
+    segment-max-bytes: 67108864
+    index-interval-bytes: 4096
+    retention-ms: 604800000
+    retention-bytes: 1073741824
+  replication:
+    replica-id: 0
+    replica-lag-time-max-ms: 10000
+    min-insync-replicas: 1
+    producer-dedup-window-batches: 100
+    producer-dedup-max-producers: 1000
