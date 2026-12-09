@@ -2,10 +2,14 @@ package com.commitlog.coordination;
 
 import com.commitlog.wire.ErrorCode;
 import com.commitlog.wire.message.Group;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.LongSupplier;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Coordinator-facing service for the four consumer-group APIs (api keys 5-8).
@@ -28,14 +32,23 @@ import java.util.function.LongSupplier;
  */
 public final class GroupCoordinator {
 
+    private static final Logger LOG = LoggerFactory.getLogger(GroupCoordinator.class);
+
+    /** Callback fired once per new rebalance generation (observability/metrics hook). */
+    @FunctionalInterface
+    public interface RebalanceListener {
+        void onRebalance(String groupId, int generationId);
+    }
+
     private final GroupRegistry groups;
     private final CoordinatorRouter router;
     private final OffsetManager offsets;
     private final LongSupplier clock;
+    private final RebalanceListener rebalanceListener;
 
     public GroupCoordinator(
             GroupRegistry groups, CoordinatorRouter router, OffsetManager offsets) {
-        this(groups, router, offsets, System::currentTimeMillis);
+        this(groups, router, offsets, System::currentTimeMillis, (groupId, generationId) -> { });
     }
 
     public GroupCoordinator(
@@ -43,10 +56,20 @@ public final class GroupCoordinator {
             CoordinatorRouter router,
             OffsetManager offsets,
             LongSupplier clock) {
+        this(groups, router, offsets, clock, (groupId, generationId) -> { });
+    }
+
+    public GroupCoordinator(
+            GroupRegistry groups,
+            CoordinatorRouter router,
+            OffsetManager offsets,
+            LongSupplier clock,
+            RebalanceListener rebalanceListener) {
         this.groups = Objects.requireNonNull(groups, "groups");
         this.router = Objects.requireNonNull(router, "router");
         this.offsets = Objects.requireNonNull(offsets, "offsets");
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.rebalanceListener = Objects.requireNonNull(rebalanceListener, "rebalanceListener");
     }
 
     /** Join or rejoin; a new member and any subscription change bump the generation. */
@@ -57,11 +80,16 @@ public final class GroupCoordinator {
                     ErrorCode.NOT_COORDINATOR, -1, request.memberId(), List.of());
         }
         ConsumerGroup group = groups.getOrCreate(request.groupId());
+        int previousGeneration = group.generationId();
         ConsumerGroup.JoinResult result = group.join(
                 request.memberId(),
                 request.sessionTimeoutMs(),
                 request.topics(),
                 clock.getAsLong());
+        if (result.errorCode() == ErrorCode.NONE
+                && result.generationId() > previousGeneration) {
+            notifyRebalance(request.groupId(), previousGeneration, result.generationId());
+        }
         return new Group.JoinResponse(
                 result.errorCode(),
                 result.generationId(),
@@ -141,7 +169,32 @@ public final class GroupCoordinator {
 
     /** Expire silent members; invoked by {@link GroupHeartbeatSweeper} and by tests. */
     public void sweepExpiredMembers() {
+        Map<String, Integer> before = new HashMap<>();
+        for (GroupSnapshot snapshot : groups.snapshots()) {
+            before.put(snapshot.groupId(), snapshot.generationId());
+        }
         groups.sweepExpired(clock.getAsLong());
+        for (GroupSnapshot snapshot : groups.snapshots()) {
+            int previousGeneration = before.getOrDefault(snapshot.groupId(), 0);
+            if (snapshot.generationId() > previousGeneration) {
+                notifyRebalance(snapshot.groupId(), previousGeneration, snapshot.generationId());
+            }
+        }
+    }
+
+    /**
+     * Log the completed generation transition before notifying listeners.
+     *
+     * <p>Rebalance logs carry the group id and both generation numbers, so a chaos run can line up
+     * a consumer expiry with the partition reassignment that followed it.</p>
+     */
+    private void notifyRebalance(String groupId, int previousGeneration, int generationId) {
+        LOG.info(
+                "Consumer group rebalance complete groupId={} previousGeneration={} generationId={}",
+                groupId,
+                previousGeneration,
+                generationId);
+        rebalanceListener.onRebalance(groupId, generationId);
     }
 
     /** Immutable snapshots for the admin API, sorted by group id. */

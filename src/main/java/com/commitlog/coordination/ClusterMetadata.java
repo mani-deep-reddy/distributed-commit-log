@@ -101,6 +101,53 @@ public final class ClusterMetadata {
         return List.copyOf(brokerIds);
     }
 
+    /** Remove a broker that left the cluster and move the controller to the lowest survivor. */
+    public synchronized void removeBroker(int brokerId) {
+        if (!brokerIds.remove(brokerId)) {
+            return;
+        }
+        controllerId = brokerIds.isEmpty() ? -1 : brokerIds.first();
+    }
+
+    /** Update the controller id directly during a controlled failover. */
+    public synchronized void setControllerId(int controllerId) {
+        this.controllerId = controllerId;
+    }
+
+    /** Install a cluster-wide topic snapshot computed by the controller. */
+    public synchronized void applyTopic(TopicMetadata topic) {
+        Objects.requireNonNull(topic, "topic");
+        topics.put(topic.name(), topic);
+    }
+
+    /**
+     * Replace one partition's leader epoch and ISR in an existing topic.
+     *
+     * <p>Used by the harness after elections and by the metadata synchronizer as leaders shrink and
+     * expand their ISR. Unknown topics/partitions are ignored rather than creating partial
+     * metadata; the topic assignment is authoritative.</p>
+     */
+    public synchronized void updatePartitionState(
+            String topicName,
+            int partitionId,
+            int leaderId,
+            int leaderEpoch,
+            List<Integer> isrIds) {
+        TopicMetadata topic = topics.get(topicName);
+        if (topic == null || partitionId < 0 || partitionId >= topic.partitionCount()) {
+            return;
+        }
+        List<PartitionMetadata> partitions = new ArrayList<>(topic.partitions());
+        PartitionMetadata previous = partitions.get(partitionId);
+        partitions.set(partitionId, new PartitionMetadata(
+                partitionId,
+                leaderId,
+                leaderEpoch,
+                previous.replicaIds(),
+                isrIds));
+        topics.put(topicName, new TopicMetadata(topicName, partitions));
+    }
+
     /**
      * Create a topic with strict validation. Duplicate names and replication factors larger than the
      * known cluster are rejected so the admin API can report a precise error.

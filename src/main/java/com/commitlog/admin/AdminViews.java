@@ -1,4 +1,4 @@
-package com.commitlog.web;
+package com.commitlog.admin;
 
 import java.util.List;
 

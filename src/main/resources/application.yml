@@ -6,18 +6,30 @@ spring:
     name: distributed-commit-log
 
 management:
+  prometheus:
+    metrics:
+      export:
+        enabled: true
   endpoints:
     web:
       exposure:
-        include: health,info,metrics
+        include: health,info,metrics,prometheus
   endpoint:
     health:
       show-details: never
+  metrics:
+    tags:
+      application: distributed-commit-log
 
 # Canonical configuration style: one prefix per subsystem and kebab-case keys throughout.
 # Spring Boot relaxed binding maps these to StorageProperties, ReplicationProperties, and
 # CoordinationProperties.
 commitlog:
+  broker:
+    # Binary data plane only; Spring HTTP/Actuator uses server.port.
+    host: localhost
+    tcp-port: 9090
+    fetch-max-bytes: 1048576
   storage:
     data-dir: data
     segment-max-bytes: 67108864

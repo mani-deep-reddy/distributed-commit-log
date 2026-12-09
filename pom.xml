@@ -37,6 +37,11 @@
             <groupId>io.micrometer</groupId>
             <artifactId>micrometer-core</artifactId>
         </dependency>
+        <!-- Prometheus scrape format for /actuator/prometheus. -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
 
         <!-- JUnit 5 + AssertJ (+ Mockito/AssertJ integration) for all test slices. -->
         <dependency>

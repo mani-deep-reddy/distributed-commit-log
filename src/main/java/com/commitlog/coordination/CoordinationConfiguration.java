@@ -1,5 +1,6 @@
 package com.commitlog.coordination;
 
+import com.commitlog.admin.BrokerMetrics;
 import com.commitlog.replication.ReplicationProperties;
 import com.commitlog.storage.LogManager;
 import com.commitlog.storage.StorageProperties;
@@ -65,8 +66,14 @@ public class CoordinationConfiguration {
     GroupCoordinator groupCoordinator(
             GroupRegistry groupRegistry,
             CoordinatorRouter router,
-            OffsetManager offsetManager) {
-        return new GroupCoordinator(groupRegistry, router, offsetManager);
+            OffsetManager offsetManager,
+            BrokerMetrics metrics) {
+        return new GroupCoordinator(
+                groupRegistry,
+                router,
+                offsetManager,
+                System::currentTimeMillis,
+                (groupId, generationId) -> metrics.rebalance(groupId));
     }
 
     @Bean(destroyMethod = "close")

@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 /**
  * Durable consumer-offset storage backed by the internal {@code __consumer_offsets} topic.
@@ -40,6 +41,7 @@ public final class OffsetManager {
     private final CoordinatorRouter router;
     private final Object[] partitionLocks;
     private final Map<OffsetKey, CommittedOffset> cache = new ConcurrentHashMap<>();
+    private volatile Consumer<CommittedOffset> commitListener = committed -> { };
 
     /**
      * Hydrate from the internal offsets log. Must run before this manager serves requests; the
@@ -75,6 +77,22 @@ public final class OffsetManager {
             appendRecord(offsetsPartition, key, committed);
             cache.put(key, committed);
         }
+        commitListener.accept(committed);
+    }
+
+    /** Observe durable commits (used to register consumer-lag gauges). */
+    public void setCommitListener(Consumer<CommittedOffset> listener) {
+        this.commitListener = listener == null ? committed -> { } : listener;
+    }
+
+    /**
+     * Re-read local offsets logs and merge the newest records into the cache.
+     *
+     * <p>The cluster harness calls this after a coordinator failover so a replica that was a
+     * follower at startup sees all records replicated since then.</p>
+     */
+    public void refresh() {
+        hydrate();
     }
 
     public Optional<CommittedOffset> lookup(String groupId, String topic, int partitionId) {

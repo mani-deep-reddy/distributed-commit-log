@@ -23,6 +23,8 @@ import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Replication state and log access for one partition on this broker.
@@ -48,6 +50,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * and fetch readers. It is refreshed after every state transition while the lock is held.</p>
  */
 public final class PartitionReplica {
+
+    private static final Logger LOG = LoggerFactory.getLogger(PartitionReplica.class);
 
     /** Result of a follower replica fetch. */
     public record ReplicaFetchResult(
@@ -339,6 +343,32 @@ public final class PartitionReplica {
     }
 
     /**
+     * Remove an assigned replica from the ISR immediately.
+     *
+     * <p>Used when a broker has definitively left (crash/stop) so the remaining replicas are not
+     * blocked until the lag timer notices. A returning replica re-enters ISR through the normal
+     * caught-up path in {@link #updateFollowerLocked}.</p>
+     */
+    public void removeFollowerFromIsr(int replicaId) {
+        lock.lock();
+        try {
+            if (replicaId == localReplicaId) {
+                throw new IllegalArgumentException("Cannot remove the local leader from its own ISR");
+            }
+            if (isr.remove(replicaId)) {
+                LOG.warn(
+                        "ISR shrink brokerId={} topic={} partition={} leaderEpoch={} removedReplica={} isr={}",
+                        localReplicaId, topicPartition.topic(), topicPartition.partition(),
+                        leaderEpoch, replicaId, isr);
+                highWatermarkChanged.signalAll();
+                publishSnapshotLocked();
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
      * Pre-append durability gate for {@code acks=all}. If the active ISR is below
      * {@code min.insync.replicas}, the broker must reject the write before assigning offsets.
      */
@@ -489,6 +519,7 @@ public final class PartitionReplica {
                 throw new IllegalArgumentException(
                         "Leader " + newLeaderId + " is not assigned to " + topicPartition);
             }
+            int previousEpoch = leaderEpoch;
             role = ReplicaRole.LEADER;
             leaderId = newLeaderId;
             leaderEpoch = newLeaderEpoch;
@@ -497,6 +528,10 @@ public final class PartitionReplica {
             log.updateHighWatermark(log.logEndOffset());
             highWatermarkChanged.signalAll();
             publishSnapshotLocked();
+            LOG.info(
+                    "Leader election brokerId={} topic={} partition={} leaderEpoch={} previousEpoch={} leo={}",
+                    localReplicaId, topicPartition.topic(), topicPartition.partition(),
+                    leaderEpoch, previousEpoch, log.logEndOffset());
         } finally {
             lock.unlock();
         }
@@ -529,12 +564,17 @@ public final class PartitionReplica {
                     || leaderHighWatermark > leaderEndOffset) {
                 throw new IllegalArgumentException("Invalid leader LEO/HW");
             }
+            long previousLeo = log.logEndOffset();
             role = ReplicaRole.FOLLOWER;
             leaderId = newLeaderId;
             leaderEpoch = newLeaderEpoch;
             isr.clear();
-            if (log.logEndOffset() > leaderEndOffset) {
+            if (previousLeo > leaderEndOffset) {
                 log.truncateTo(leaderEndOffset);
+                LOG.warn(
+                        "Log truncation brokerId={} topic={} partition={} leaderEpoch={} oldLeo={} truncatedLeo={}",
+                        localReplicaId, topicPartition.topic(), topicPartition.partition(),
+                        leaderEpoch, previousLeo, leaderEndOffset);
             }
             resetFollowerWatermarkLocked(leaderHighWatermark);
             highWatermarkChanged.signalAll();
@@ -647,11 +687,20 @@ public final class PartitionReplica {
             boolean caughtUp = progress.logEndOffset >= log.logEndOffset();
             if (caughtUp && nowMs - progress.lastFetchMs <= lagLimit) {
                 progress.lastCaughtUpMs = nowMs;
-                isr.add(replicaId);
+                if (isr.add(replicaId)) {
+                    LOG.info(
+                            "ISR expand brokerId={} topic={} partition={} leaderEpoch={} replicaId={} isr={}",
+                            localReplicaId, topicPartition.topic(), topicPartition.partition(),
+                            leaderEpoch, replicaId, isr);
+                }
             } else if (isr.contains(replicaId) && nowMs - progress.lastCaughtUpMs > lagLimit) {
                 // The follower may still be fetching but cannot keep up; remove it so acks=all
                 // progresses on the remaining ISR instead of blocking forever.
                 isr.remove(replicaId);
+                LOG.warn(
+                        "ISR shrink brokerId={} topic={} partition={} leaderEpoch={} laggingReplica={} isr={}",
+                        localReplicaId, topicPartition.topic(), topicPartition.partition(),
+                        leaderEpoch, replicaId, isr);
             }
         }
         // The leader is always in ISR; losing it means the partition is offline.

@@ -1,5 +1,6 @@
-package com.commitlog.web;
+package com.commitlog.admin;
 
+import com.commitlog.cluster.TopicProvisioner;
 import com.commitlog.coordination.ClusterMetadata;
 import com.commitlog.coordination.CommittedOffset;
 import com.commitlog.coordination.CoordinationException;
@@ -28,12 +29,17 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminController {
 
     private final ClusterMetadata metadata;
+    private final TopicProvisioner provisioner;
     private final GroupCoordinator coordinator;
     private final OffsetManager offsets;
 
     public AdminController(
-            ClusterMetadata metadata, GroupCoordinator coordinator, OffsetManager offsets) {
+            ClusterMetadata metadata,
+            TopicProvisioner provisioner,
+            GroupCoordinator coordinator,
+            OffsetManager offsets) {
         this.metadata = metadata;
+        this.provisioner = provisioner;
         this.coordinator = coordinator;
         this.offsets = offsets;
     }
@@ -50,7 +56,9 @@ public class AdminController {
         if (request.name() == null || request.name().isBlank()) {
             throw new IllegalArgumentException("Topic name must be set");
         }
-        ClusterMetadata.TopicMetadata topic = metadata.createTopic(
+        // Metadata owns the assignment; provisioning opens this broker's local replicas so the
+        // topic is immediately produce/fetch capable on the data plane.
+        ClusterMetadata.TopicMetadata topic = provisioner.createTopic(
                 request.name(), request.partitionCount(), request.replicationFactor());
         return ResponseEntity.status(HttpStatus.CREATED).body(topic);
     }

@@ -1,4 +1,4 @@
-package com.commitlog.web;
+package com.commitlog.admin;
 
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.commitlog.cluster.TopicProvisioner;
 import com.commitlog.coordination.ClusterMetadata;
 import com.commitlog.coordination.CommittedOffset;
 import com.commitlog.coordination.CoordinationException;
@@ -38,6 +39,9 @@ class AdminControllerTest {
     private ClusterMetadata metadata;
 
     @MockitoBean
+    private TopicProvisioner provisioner;
+
+    @MockitoBean
     private GroupCoordinator coordinator;
 
     @MockitoBean
@@ -46,7 +50,7 @@ class AdminControllerTest {
     @Test
     void createsTopicAndReturnsCreatedMetadata() throws Exception {
         ClusterMetadata.TopicMetadata topic = topicMetadata("orders", 3);
-        when(metadata.createTopic("orders", 3, 2)).thenReturn(topic);
+        when(provisioner.createTopic("orders", 3, 2)).thenReturn(topic);
 
         mvc.perform(post("/admin/topics")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -68,7 +72,7 @@ class AdminControllerTest {
 
     @Test
     void duplicateTopicReturnsConflict() throws Exception {
-        when(metadata.createTopic(eq("orders"), anyInt(), anyInt()))
+        when(provisioner.createTopic(eq("orders"), anyInt(), anyInt()))
                 .thenThrow(new CoordinationException.TopicAlreadyExists("orders"));
 
         mvc.perform(post("/admin/topics")
@@ -80,7 +84,7 @@ class AdminControllerTest {
 
     @Test
     void invalidTopicArgumentsReturnBadRequest() throws Exception {
-        when(metadata.createTopic(eq("orders"), anyInt(), anyInt()))
+        when(provisioner.createTopic(eq("orders"), anyInt(), anyInt()))
                 .thenThrow(new IllegalArgumentException("partitionCount must be > 0"));
 
         mvc.perform(post("/admin/topics")
