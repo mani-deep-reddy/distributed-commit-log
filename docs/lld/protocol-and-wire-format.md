@@ -10,8 +10,8 @@ This document defines the **binary TCP framing, wire types, request/response con
   - **Message Schemas & Error Codes:** Defines the v1 operations (`Metadata`, `Produce`, `Fetch`, `ReplicaFetch`, `JoinGroup`, `Heartbeat`, `CommitOffset`, `FetchOffset`) and standard wire error codes.
   - **Connection Handler:** Manages per-connection frame parsing, correlation IDs, `acks=0` suppression, and response ordering.
 - **Out of Scope Here:**
-  - On-disk `.log` and `.index` formats and replication state rules (`02-storage-and-replication-engine.md`)
-  - Consumer group state transitions, internal offset storage, and Spring Boot endpoints (`03-coordination-and-service-interfaces.md`)
+  - On-disk `.log` and `.index` formats and replication state rules (`storage-and-replication-engine.md`)
+  - Consumer group state transitions, internal offset storage, and Spring Boot endpoints (`coordination-and-service-interfaces.md`)
 
 ---
 
@@ -39,9 +39,13 @@ Multi-byte numbers use **big-endian** byte order.
 ```
 
 - **`frameLength` (`INT32`):** Byte count of everything after `frameLength` (`8 + payload.length`). Must satisfy `8 <= frameLength <= maxFrameBytes` (default `16 MiB`). Validate before allocating a buffer; close the connection on invalid or oversized frames.
-- **`apiVersion` (`INT16`):** Fixed to `1` in v1. Return `UNSUPPORTED_VERSION` if unsupported.
+- **`apiVersion` (`INT16`):** Fixed to `1` in v1. An unsupported version is **connection-fatal**:
+  the broker closes the socket without a response frame. v1 defines no generic error envelope for a
+  frame it cannot decode, so `UNSUPPORTED_VERSION` is reserved but not emitted on this path.
+- **`apiKey`:** Must be one of the v1 keys in §2.3. An unknown key is likewise connection-fatal.
 - **`correlationId` (`INT32`):** Echoed unchanged in the response frame.
-- **`acks=0` Behavior:** For `Produce` with `acks = 0`, do not send a response frame over the wire.
+- **`acks=0` Behavior:** For `Produce` with `acks = 0`, dispatch the request to the handler (the
+  batch must still be appended) but do not send a response frame over the wire.
 
 ### 2.3 Operations (`ApiKey`)
 
@@ -78,6 +82,11 @@ Multi-byte numbers use **big-endian** byte order.
 | `15` | `INVALID_REQUEST` | No | Do not retry unchanged request; fix caller input |
 | `16` | `UNSUPPORTED_VERSION` | No | Do not retry with same protocol version |
 
+> **v1 framing note:** A frame whose `apiKey` or `apiVersion` cannot be decoded never reaches a
+> typed error handler. The connection is closed instead (see §2.2). `UNSUPPORTED_VERSION` remains
+> part of the error-code namespace for future request-level negotiation but is not sent by the v1
+> connection handler.
+
 ### 2.5 Retryable Error Strategy
 
 `Retryable` means the failure *may* clear on its own or after a state refresh—not that every retryable error should loop forever with the same request:
@@ -95,12 +104,20 @@ Multi-byte numbers use **big-endian** byte order.
 - **`PRODUCE` (`2`):**
   - *Request:* `acks: INT16` (`0`, `1`, or `-1`), `timeoutMs: INT32`, `topic: STRING`, `partitionId: INT32`, `leaderEpoch: INT32`, `producerId: INT64`, `baseSequence: INT32`, `records: ARRAY<{key: NULLABLE_BYTES, value: NULLABLE_BYTES, timestampMs: INT64}>`.
   - *Response (omitted when `acks == 0`):* `errorCode: INT16`, `topic: STRING`, `partitionId: INT32`, `baseOffset: INT64`, `recordCount: INT32`, `leaderEpoch: INT32`.
+  - *Invalid `acks` (`INVALID_REQUEST`):* no append occurs, so `baseOffset = -1` and
+    `recordCount = 0`; the request's `leaderEpoch` is echoed because the spec defines no error
+    sentinel for that field.
 - **`FETCH` (`3`):**
   - *Request:* `topic: STRING`, `partitionId: INT32`, `fetchOffset: INT64`, `maxBytes: INT32`.
   - *Response:* `errorCode: INT16`, `topic: STRING`, `partitionId: INT32`, `highWatermark: INT64`, `records: ARRAY<{offset, timestampMs, key, value}>` (strictly `offset < highWatermark`).
+  - *Bound:* the broker caps the effective response size at `commitlog.broker.fetch-max-bytes` even
+    when the client requests more.
 - **`REPLICA_FETCH` (`4`):**
   - *Request:* `replicaId: INT32`, `topic: STRING`, `partitionId: INT32`, `leaderEpoch: INT32`, `fetchOffset: INT64`, `maxBytes: INT32`.
   - *Response:* `errorCode: INT16`, `leaderEpoch: INT32`, `highWatermark: INT64`, `leaderLeo: INT64`, `records: ARRAY<{offset, timestampMs, key, value}>`.
+  - *Bound:* also capped at `commitlog.broker.fetch-max-bytes`. A request carrying a stale
+    `leaderEpoch` returns `FENCED_LEADER_EPOCH`; a broker that is not the current partition leader
+    returns `NOT_LEADER_FOR_PARTITION`.
 - **`JOIN_GROUP` (`5`):**
   - *Request:* `groupId: STRING`, `memberId: STRING`, `sessionTimeoutMs: INT32`, `topics: ARRAY<STRING>`.
   - *Response:* `errorCode: INT16`, `generationId: INT32`, `memberId: STRING`, `assignments: ARRAY<{topic, partitionIds: ARRAY<INT32>}>`.
@@ -120,8 +137,8 @@ Multi-byte numbers use **big-endian** byte order.
 stateDiagram-v2
     [*] --> Open: TCP Accept
     Open --> ReadingFrame: Read header & payload
-    ReadingFrame --> Handling: Valid frame (8 <= len <= maxFrameBytes)
-    ReadingFrame --> Closed: EOF / Invalid length / OOM guard
+    ReadingFrame --> Handling: Valid frame (8 <= len <= maxFrameBytes, known key/version)
+    ReadingFrame --> Closed: EOF / Invalid length / OOM guard / unknown apiKey / unsupported apiVersion
     Handling --> WritingFrame: Response required (acks != 0)
     Handling --> ReadingFrame: acks == 0
     WritingFrame --> ReadingFrame: Write complete
@@ -144,5 +161,6 @@ stateDiagram-v2
 - Round-trip encode and decode every request and response type, including empty arrays, null keys/values, and `-1` sentinels.
 - Test fragmented TCP reads (byte-by-byte / partial chunks) and coalesced frames (multiple frames in one write) with `correlationId` matching.
 - Reject `frameLength < 8` or `frameLength > maxFrameBytes` before buffer allocation and close the socket cleanly.
-- Verify `acks = 0` sends no response frame, `acks = 1` returns a `ProduceResponse`, and invalid `acks` returns `INVALID_REQUEST`.
+- Verify an unknown `apiKey` or unsupported `apiVersion` closes the connection without a response frame.
+- Verify `acks = 0` still dispatches the append but sends no response frame, `acks = 1` returns a `ProduceResponse`, and invalid `acks` returns `INVALID_REQUEST` with `baseOffset = -1`, `recordCount = 0`, and the request epoch echoed.
 - Verify concurrent writes on the same connection produce intact, non-interleaved frames.

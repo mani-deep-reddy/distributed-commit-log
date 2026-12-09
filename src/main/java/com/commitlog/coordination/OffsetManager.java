@@ -23,8 +23,8 @@ import java.util.function.Consumer;
  * startup and coordinator takeover rebuild the fast in-memory cache purely from the log.</p>
  *
  * <p><strong>Durability:</strong> a commit returns only after the local leader append succeeds.
- * This v1 slice uses the storage engine's leader append path; Slice 4 can swap in replicated writes
- * without changing the record layout.</p>
+ * Followers replicate the internal offsets partitions through the same {@code ReplicaFetch} path
+ * as user topics, so the record layout stays identical across leader and follower logs.</p>
  *
  * <p><strong>Ordering:</strong> commits for one internal partition are serialized while appending
  * and updating the cache, so cache reads never regress behind the log because of a thread race.</p>

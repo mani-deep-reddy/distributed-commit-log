@@ -21,6 +21,10 @@ flowchart LR
 
 ### Binary TCP Data Plane
 - **Framing:** Producers, consumers, and peer brokers communicate over persistent TCP connections using **length-prefixed binary frames** so multiple requests and responses can be parsed deterministically over a byte stream.
+- **Decode failures:** A malformed frame, unknown `apiKey`, or unsupported `apiVersion` is
+  connection-fatal in v1; the broker closes the socket rather than emitting a generic error
+  envelope. Structurally valid requests with invalid fields (for example `acks` outside
+  `0/1/-1`) receive a normal typed error response.
 - **Core Request Categories:**
   - **Cluster & Routing:** `Metadata` (discover brokers, topics, partitions, leaders, and replicas).
   - **Write & Replication:** `Produce` (client batch writes with `acks`) and `ReplicaFetch` (follower log pulls from a partition leader).
@@ -64,7 +68,7 @@ sequenceDiagram
 1. **Client Batching & Partitioning:** The producer groups records per topic-partition (routing by key hash when a key is present or round-robin otherwise) and attaches batch/sequence identifiers so retries after network timeouts can be deduplicated.
 2. **Leader Append:** The partition leader verifies ownership, deduplicates retried batches within the active window, assigns sequential partition offsets, and appends the batch to the active log segment.
 3. **Acknowledgment Semantics:**
-   - **`acks=0`:** Fire-and-forget; the producer does not wait for a broker response.
+   - **`acks=0`:** Fire-and-forget; the broker still appends the batch but sends **no response frame**, so the producer does not wait for a broker response.
    - **`acks=1`:** The leader acknowledges after appending locally (subject to local flush policy), without waiting for followers.
    - **`acks=all`:** The leader acknowledges only after replicas in the current In-Sync Replica (ISR) set have replicated the batch and the High Watermark advances (or returns a replication/timeout error if durability cannot be met).
 

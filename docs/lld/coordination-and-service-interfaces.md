@@ -10,9 +10,9 @@ This document defines the **consumer group coordination state machine, internal 
   - **Coordinator Routing Resolver:** Maps a `groupId` (and controller/metadata queries) to the responsible broker node so non-coordinator brokers can return `NOT_COORDINATOR` cleanly.
   - **Spring Boot Control & Service Layer:** Exposes admin/inspection endpoints and Actuator health/metrics without blocking the TCP data plane.
 - **Out of Scope Here:**
-  - Binary TCP wire frame layouts and request/response byte schemas (`01-protocol-and-wire-format.md`)
-  - Segment `.log`/`.index` byte formats, replication/ISR/HW mechanics, and epoch truncation (`02-storage-and-replication-engine.md`)
-  - Full multi-broker integration/chaos suites and cluster-wide observability validation (`04-integration-and-observability.md`)
+  - Binary TCP wire frame layouts and request/response byte schemas (`protocol-and-wire-format.md`)
+  - Segment `.log`/`.index` byte formats, replication/ISR/HW mechanics, and epoch truncation (`storage-and-replication-engine.md`)
+  - Full multi-broker integration/chaos suites and cluster-wide observability validation (`integration-and-observability.md`)
 
 ---
 
@@ -42,6 +42,13 @@ stateDiagram-v2
 - **`Stable`:** Active members hold valid `memberId` + `generationId` and maintain membership via periodic `HEARTBEAT` requests while fetching records and committing offsets.
 - **`Dead`:** Group is retired or coordinator stepped down; requests hitting a non-coordinator return `NOT_COORDINATOR`.
 
+**v1 rebalance timing:** the state machine still passes through
+`PreparingRebalance` → `CompletingRebalance` → `Stable`, but the transition completes
+**synchronously inside the triggering `JOIN_GROUP`**. The join response already carries the new
+generation and assignments. Existing members are marked as pending rejoin and receive
+`REBALANCE_IN_PROGRESS` on heartbeat/commit until they rejoin; after rejoining, stale generations
+return `ILLEGAL_GENERATION` and unknown members return `UNKNOWN_MEMBER_ID`.
+
 ### 2.2 Membership, Generation & Offset Commit Rules
 
 - **Member Identity & Generation:**
@@ -50,16 +57,17 @@ stateDiagram-v2
   - `HEARTBEAT` and `COMMIT_OFFSET` check that `memberId` is known and `generationId` matches the active generation; mismatches return `UNKNOWN_MEMBER_ID` or `ILLEGAL_GENERATION`.
 - **Partition Assignment Rule (v1):** Assign partitions deterministically (e.g., range or round-robin across sorted active members per subscribed topic) so every consumer in the same generation sees a non-overlapping partition set.
 - **Internal Offsets Storage:**
-  - Persist committed offsets keyed by `(groupId, topic, partitionId)` -> `{ committedOffset, generationId, timestampMs }` in a dedicated internal offsets log/topic (such as `__consumer_offsets`) backed by the broker's storage/replication engine.
-  - Keep an in-memory cache of latest committed offsets on the coordinator for fast `FETCH_OFFSET` reads, hydrated from the internal offsets log on startup or coordinator takeover.
-  - `FETCH_OFFSET` returns `-1` when no offset has been committed for that `(groupId, topic, partitionId)`.
+  - Persist committed offsets keyed by `(groupId, topic, partitionId)` -> `{ committedOffset, generationId, timestampMs }` in the dedicated internal `__consumer_offsets` topic backed by the broker's storage/replication engine.
+  - A commit appends to the **local leader log** for the group's internal offsets partition before returning success, then updates the in-memory cache. Followers replicate those records through the normal `ReplicaFetch` path; v1 does not define a separate offset replication protocol.
+  - Keep an in-memory cache of latest committed offsets on the coordinator for fast `FETCH_OFFSET` reads, hydrated from the internal offsets log on startup or coordinator takeover (`refresh()` re-reads local offsets logs).
+  - `FETCH_OFFSET` returns `-1` with `ErrorCode.NONE` when no offset has been committed for that `(groupId, topic, partitionId)`. This is distinct from `OFFSET_OUT_OF_RANGE`, which describes an invalid fetch/commit log position.
 
 ### 2.3 Coordinator Routing & Spring Boot Control Plane
 
-- **Coordinator Resolution:** Deterministically map `groupId` to a coordinator broker ID (for example, hash `groupId` modulo internal offsets partition count, then look up that partition's current leader in cluster metadata). If a broker receives a group/offset request for a `groupId` it does not coordinate, reply with `NOT_COORDINATOR`.
+- **Coordinator Resolution:** Deterministically map `groupId` to a coordinator broker ID (hash `groupId` modulo the internal offsets partition count, then look up that partition's current leader in cluster metadata). If a broker receives a group/offset request for a `groupId` it does not coordinate, reply with `NOT_COORDINATOR`.
 - **Spring Boot HTTP Control & Observability Boundaries:**
-  - **Topic & Cluster Admin Endpoints:** Create topics (with partition count and replication factor), inspect topics/partitions/leaders/ISR/epochs, and inspect consumer groups/committed offsets.
-  - **Actuator & Metrics:** Expose `/actuator/health` and `/actuator/metrics` (plus Prometheus format if enabled) on the HTTP port, decoupled from TCP socket threads.
+  - **Topic & Cluster Admin Endpoints** (all under `/admin`): create topics (with partition count and replication factor), inspect topics/partitions/leaders/ISR/epochs, and inspect consumer groups/committed offsets.
+  - **Actuator & Metrics:** Expose `/actuator/health`, `/actuator/metrics`, and `/actuator/prometheus` on the HTTP port, decoupled from TCP socket threads.
 
 ---
 
@@ -69,7 +77,12 @@ stateDiagram-v2
 - **Heartbeat Timeout Sweeper:** Run a lightweight periodic sweeper (or virtual-thread timer per group) that checks `now - lastHeartbeatMs > sessionTimeoutMs` and triggers `PreparingRebalance` cleanly.
 - **Offset Commit Durability:** Write offset commit records to the internal offsets store before returning `COMMIT_OFFSET` success (using leader append or replicated write depending on durability setting) so consumer restarts resume without losing committed progress.
 - **HTTP Thin Layer Over Core Services:** Keep Spring MVC/Web controllers thin—delegating topic creation, metadata inspection, and group/offset queries directly to broker domain services rather than mixing HTTP logic into the TCP protocol layer.
-- **Key Configuration Properties:** Group broker settings cleanly under config properties (`broker.id`, `broker.tcp.port`, `server.port`, `storage.data-dir`, `group.heartbeat.sweep-ms`, `group.default-session-timeout-ms`, `offsets.topic.partitions`).
+- **Key Configuration Properties:** Use one kebab-case `commitlog` prefix:
+  `commitlog.replication.replica-id` (broker id), `commitlog.broker.host`,
+  `commitlog.broker.tcp-port`, `server.port`, `commitlog.storage.data-dir`,
+  `commitlog.coordination.group-heartbeat-sweep-ms`,
+  `commitlog.coordination.group-default-session-timeout-ms`, and
+  `commitlog.coordination.offsets-topic-partitions`.
 
 ---
 

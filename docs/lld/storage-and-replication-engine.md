@@ -10,9 +10,9 @@ This document defines the **on-disk segment and index layouts, log append/read/r
   - **Replication & Watermark Engine:** Drives follower `ReplicaFetch` pull loops, advances `HW`, fences stale epochs, and truncates divergent tails on leader change or recovery.
   - **Producer Sequence Deduplicator:** Tracks `(producerId, sequenceNumber)` state per partition to reject or deduplicate retried batches cleanly.
 - **Out of Scope Here:**
-  - TCP wire framing and request/response binary schemas (`01-protocol-and-wire-format.md`)
-  - Consumer group coordinator state machines, internal offset topic routing, and Spring Boot HTTP endpoints (`03-coordination-and-service-interfaces.md`)
-  - Full multi-broker chaos scenarios and observability suites (`04-integration-and-observability.md`)
+  - TCP wire framing and request/response binary schemas (`protocol-and-wire-format.md`)
+  - Consumer group coordinator state machines, internal offset topic routing, and Spring Boot HTTP endpoints (`coordination-and-service-interfaces.md`)
+  - Full multi-broker chaos scenarios and observability suites (`integration-and-observability.md`)
 
 ---
 
@@ -41,7 +41,8 @@ Each batch appended to `.log` carries a header followed by `recordCount` records
 
 Each record inside a batch stores:
 - `offsetDelta` (`INT32` — offset relative to `baseOffset`, so actual offset = `baseOffset + offsetDelta`)
-- `timestampDeltaMs` (`INT64`)
+- `timestampMs` (`INT64`) — **absolute** epoch-millisecond timestamp in v1. The batch header has no
+  base timestamp, so storing an absolute value is what lets `PRODUCE` → `FETCH` round-trip exactly.
 - `key` (`NULLABLE_BYTES`)
 - `value` (`NULLABLE_BYTES`)
 
@@ -61,26 +62,33 @@ Each fixed-size index entry is **12 bytes**:
 
 ### 2.3 Segment Rolling, Retention & Crash Recovery
 
-- **Primary Rolling Rule:** Roll to a new segment (`<nextOffset>.log` and `<nextOffset>.index`) when the active `.log` size reaches `segment.max.bytes` (e.g., `64 MiB` default, smaller in tests).
-- **Retention Rule:** Periodically inspect closed segments (excluding the active segment and any segment containing offsets `>= HW` or needed by active replicas); delete eligible segments when closed age exceeds `retention.ms` or total partition size exceeds `retention.bytes`.
+- **Primary Rolling Rule:** Roll to a new segment (`<nextOffset>.log` and `<nextOffset>.index`) when the active `.log` size reaches `commitlog.storage.segment-max-bytes` (e.g., `64 MiB` default, smaller in tests).
+- **Retention Rule:** A separate scheduled sweep inspects only closed segments and deletes a segment
+  only when its entire offset range is below both the retention thresholds and
+  `min(minRetainedOffset, HW)`. Age (`commitlog.storage.retention-ms`) and total partition size
+  (`commitlog.storage.retention-bytes`) are the eligibility thresholds. The active segment is never
+  deleted, and retention does not run on the append path.
 - **Startup Recovery:** On broker startup, scan `.log` segments from earliest to latest:
   1. Verify batch `crc32` and structural bounds.
   2. Truncate any partial/corrupt trailing batch left by an ungraceful crash.
   3. Rebuild or reconcile `.index` entries so index positions match valid `.log` batches.
-  4. Set initial local `LEO` to the end of the last valid batch (or `baseOffset` if empty).
+  4. Set initial local `LEO` to the end of the last valid batch (or `baseOffset` if empty). HW is not
+     persisted, so it starts at `0` and is re-established by ISR reporting.
 
 ### 2.4 Replica, ISR & Watermark State Rules
 
 - **Replica Roles:** A broker holds a `ReplicaState` per assigned partition: `LEADER`, `FOLLOWER`, or `OFFLINE` (unloaded/recovering).
 - **ISR Membership:**
-  - `IN_SYNC`: Replica has fetched/replicated within `replica.lag.time.max.ms` and is within allowed lag of the leader.
-  - `OUT_OF_SYNC`: Replica exceeded `replica.lag.time.max.ms` or has not caught up yet.
+  - `IN_SYNC`: Replica has fetched/replicated within `commitlog.replication.replica-lag-time-max-ms` and is within allowed lag of the leader.
+  - `OUT_OF_SYNC`: Replica exceeded `commitlog.replication.replica-lag-time-max-ms` or has not caught up yet.
   - When a follower lags past the threshold, the leader removes it from `ISR` (shrinking `ISR`). When a follower catches up to the leader's replication frontier, it re-enters `ISR` (expanding `ISR`).
 - **LEO & HW Rules:**
   - Every replica tracks its own local `LEO` (offset of next record to be written).
   - The leader tracks each follower's reported `LEO` and last-caught-up timestamp.
   - `HW` equals the minimum `LEO` across all replicas currently in `ISR` (and never exceeds `leaderLEO`).
   - Consumer `Fetch` reads only offsets `< HW`. Follower `ReplicaFetch` can read up to `leaderLEO`.
+  - `HW` is in-memory in v1 (no checkpoint file). A restarted leader starts at `HW = 0`; ISR
+    followers then report their LEOs and HW advances again.
 
 ### 2.5 `leaderEpoch` Fencing & Truncation on Failover
 
@@ -97,7 +105,7 @@ stateDiagram-v2
 
 - **Epoch Monotonicity:** `leaderEpoch` increases strictly (`1, 2, 3, ...`) on every leader change. Any `Produce` or `ReplicaFetch` carrying a `leaderEpoch` lower than the partition's current `leaderEpoch` is rejected with `FENCED_LEADER_EPOCH`.
 - **Promotion & Truncation:**
-  - The controller elects a new leader from `ISR` (preferring highest `LEO`) and increments `leaderEpoch`.
+  - The controller elects a new leader from `ISR` (preferring highest `LEO`) and increments `leaderEpoch`. If no ISR candidate is available, the partition goes `OFFLINE` rather than promoting a replica that might drop `acks=-1` data.
   - The newly promoted leader preserves its existing log up to its own `LEO` and updates `HW` based on the surviving `ISR`.
   - Any follower or recovering old leader whose local log has uncommitted/divergent entries beyond the new leader's valid log/epoch boundary truncates its local log back to the common/committed point before continuing `ReplicaFetch`.
 
@@ -109,13 +117,16 @@ stateDiagram-v2
 - **Immutable Metadata & State Snapshots:** Expose `leaderId`, `leaderEpoch`, `ISR`, and `HW` as immutable snapshots or volatile/atomic fields so concurrent `Fetch` and `Metadata` readers do not contend with writers.
 - **Explicit `acks=-1` Completion:** When a leader accepts a `Produce` request with `acks = -1`, complete the producer response only after `HW` advances past the batch's last offset (or fail with `REQUEST_TIMED_OUT` / `NOT_ENOUGH_REPLICAS` if not met in time).
 - **Bounded Producer Sequence Window:** Keep a bounded recent-sequence tracker per `producerId` (e.g., last `N` batches per partition) so retried batches with a duplicate sequence return idempotent success (`DUPLICATE_SEQUENCE` handled cleanly as success) without unbounded memory growth.
-- **Configurable Knobs:** Expose `data.dir`, `segment.max.bytes`, `index.interval.bytes`, `retention.ms`, `retention.bytes`, `replica.lag.time.max.ms`, and `min.insync.replicas` via broker configuration.
+- **Configurable Knobs:** Expose `commitlog.storage.data-dir`, `commitlog.storage.segment-max-bytes`,
+  `commitlog.storage.index-interval-bytes`, `commitlog.storage.retention-ms`,
+  `commitlog.storage.retention-bytes`, `commitlog.replication.replica-lag-time-max-ms`, and
+  `commitlog.replication.min-insync-replicas` via broker configuration.
 
 ---
 
 ## 4. Component Verification (`02` Storage & Replication)
 
 - **Append, Offsets & CRC32:** Verify sequential gap-free offset assignment, valid `crc32` on written batches, and `CORRUPT_MESSAGE` detection when bytes are tampered with.
-- **Sparse Index & Segment Rolling:** Verify `.log` rolls at `segment.max.bytes`, `.index` writes sparse 12-byte entries, and offset lookups find exact records across multiple rolled segments.
-- **Retention & Crash Recovery:** Verify closed segments expire by `retention.ms` and `retention.bytes` while active segments remain untouched; simulate a crash leaving a partial/corrupt tail batch and confirm startup truncates the tail, rebuilds/reconciles the index, and preserves valid prior data.
+- **Sparse Index & Segment Rolling:** Verify `.log` rolls at `commitlog.storage.segment-max-bytes`, `.index` writes sparse 12-byte entries, and offset lookups find exact records across multiple rolled segments.
+- **Retention & Crash Recovery:** Verify closed segments expire by `commitlog.storage.retention-ms` and `commitlog.storage.retention-bytes` while active segments and committed data at/above HW remain untouched; simulate a crash leaving a partial/corrupt tail batch and confirm startup truncates the tail, rebuilds/reconciles the index, and preserves valid prior data.
 - **HW, ISR & Failover Truncation:** Verify consumers cannot read `offset >= HW`, slow followers drop out of `ISR` and rejoin when caught up, `acks=-1` advances `HW` before acking, stale `leaderEpoch` requests are rejected, and a recovering old leader truncates its divergent tail.

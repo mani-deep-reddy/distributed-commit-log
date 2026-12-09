@@ -7,9 +7,10 @@ import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
 /**
  * Entry point for a distributed commit-log broker.
  *
- * <p>Checkpoint 0 contains only the Spring Boot scaffold. The binary TCP data plane, partition
- * storage engine, replication/failover state, and consumer-group services are added in the
- * documented slice order.</p>
+ * <p>The binary TCP data plane, segmented storage engine, replication/failover state,
+ * consumer-group services, and observability wiring are configured by {@code BrokerConfiguration}
+ * and {@code CoordinationConfiguration}. The Spring HTTP plane is limited to admin, health, and
+ * metrics; record traffic stays on the TCP listener.</p>
  */
 @SpringBootApplication
 @ConfigurationPropertiesScan

@@ -16,7 +16,10 @@ Protocol wire shapes, producer/consumer flows, and consumer group coordination a
 
 ## 2. Cluster Topology & Node Roles
 
-A v1 cluster runs `N` broker instances (typically `N = 3` in local or Docker Compose setups, such as `broker-1`, `broker-2`, and `broker-3`) sharing a single logical cluster ID.
+A v1 cluster runs `N` broker instances (typically `N = 3`, such as `broker-1`, `broker-2`, and
+`broker-3`) sharing a single logical cluster ID. Each broker is a separate Spring Boot process. The
+automated 3-broker verification topology is the in-process `InProcessCluster` harness described in
+`docs/lld/integration-and-observability.md`; v1 does not ship a Docker Compose topology.
 
 ```mermaid
 flowchart LR
@@ -49,6 +52,11 @@ flowchart LR
 - One live broker acts as the **Active Controller** for cluster metadata management.
 - The controller owns topic definitions, partition-to-broker replica assignments, current partition leaders, monotonic `leaderEpoch` counters, and ISR state transitions.
 - Brokers cache the latest cluster metadata snapshot locally and serve `Metadata` responses to producers and consumers so clients can route directly to partition leaders.
+- **v1 implementation boundary:** the locked v1 specs do not define a controller-to-broker
+  metadata wire protocol. A standalone broker serves its local `ClusterMetadata` snapshot; the
+  in-process harness plays the controller role and broadcasts assignments, failover decisions, and
+  ISR metadata to its nodes directly. Clients still discover leaders through the normal binary
+  `Metadata` API.
 
 ---
 
@@ -134,12 +142,13 @@ sequenceDiagram
 
 ## 5. Failure Domains & Recovery Boundaries
 
-v1 is designed for local and Docker Compose testing where broker crashes, slow disks/networks, and consumer drops happen repeatedly.
+v1 is designed for local single-host testing, where the in-process 3-broker harness makes broker
+crashes, slow disks/networks, and consumer drops deterministic and repeatable.
 
 | Failure Domain | Failure Mode | Blast Radius | v1 Recovery Behavior |
 | :--- | :--- | :--- | :--- |
 | **Broker Crash** | A broker process or container exits unexpectedly (`RF=3`) | Partitions led by that broker lose their leader temporarily; ISR shrinks by 1 | Controller elects a new leader from the current ISR, increments `leaderEpoch`, and updates metadata. `acks=all` continues when remaining ISR satisfies durability rules. |
-| **Slow / Lagging Follower** | Follower falls behind leader LEO beyond `replica.lag.time.max.ms` | Affected partition's ISR shrinks; `acks=all` waits only on remaining ISR members | Leader drops the lagging replica from ISR to avoid blocking writes indefinitely; once caught up via `ReplicaFetch`, follower rejoins ISR. |
+| **Slow / Lagging Follower** | Follower falls behind leader LEO beyond `commitlog.replication.replica-lag-time-max-ms` | Affected partition's ISR shrinks; `acks=all` waits only on remaining ISR members | Leader drops the lagging replica from ISR to avoid blocking writes indefinitely; once caught up via `ReplicaFetch`, follower rejoins ISR. |
 | **Leader Mismatch / Network Partition** | Client sends request to a non-leader or stale leader | Individual request fails with leader-mismatch or timeout | Client refreshes `Metadata`, targets the current partition leader, and retries (with producer batch sequence deduplication preventing duplicate appends). |
 | **Broker Restart & Disk Recovery** | Broker restarts with existing `.log` and `.index` files on disk | Local partition logs on that broker | Startup recovery scans record CRC32 checksums, truncates any incomplete tail bytes from a crash, rebuilds/verifies sparse `.index` entries, rejoins as follower, and catches up. |
 | **Consumer Crash or Disconnect** | Consumer stops heartbeating or exits | Assigned partitions pause consumption until reassignment | Group coordinator expires the member, triggers a group rebalance across active consumers, and remaining consumers resume from last committed offsets (at-least-once). |
